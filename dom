@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+import os
+import re
+import time
+import requests
+
+VT_API_KEY = os.getenv("VT_API_KEY")
+DOC_URL = "https://docs.google.com/document/d/1pkXwVeGXIJt8Qh7hkBIGSUcG5KN_IC1c8Gt9z4VjEfw/export?format=txt"
+DELAY = 15
+
+DOMAIN_RE = re.compile(
+    r"^(?!-)(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$"
+)
+
+if not VT_API_KEY:
+    print("[-] Please set VT_API_KEY")
+    raise SystemExit(1)
+
+def normalize_domain(line):
+    line = line.strip().lower()
+    if not line or line.startswith("#"):
+        return None
+
+    line = re.sub(r"^https?://", "", line)
+    line = line.split("/")[0]
+    line = line.split(":")[0]
+    line = line.strip("[](){}<>,;\"'")
+
+    if DOMAIN_RE.match(line):
+        return line
+    return None
+
+def fetch_domains():
+    try:
+        r = requests.get(DOC_URL, timeout=20)
+        r.raise_for_status()
+
+        domains = set()
+        for line in r.text.splitlines():
+            d = normalize_domain(line)
+            if d:
+                domains.add(d)
+
+        return sorted(domains)
+
+    except requests.RequestException as e:
+        print(f"[-] Error fetching document: {e}")
+        raise SystemExit(1)
+
+def vt_check(domain):
+    url = f"https://www.virustotal.com/api/v3/domains/{domain}"
+    headers = {
+        "x-apikey": VT_API_KEY,
+        "accept": "application/json",
+    }
+
+    try:
+        r = requests.get(url, headers=headers, timeout=30)
+
+        if r.status_code == 200:
+            data = r.json().get("data", {})
+            attrs = data.get("attributes", {})
+            stats = attrs.get("last_analysis_stats", {})
+            reputation = attrs.get("reputation", "n/a")
+
+            return (
+                f"malicious={stats.get('malicious', 0)}, "
+                f"suspicious={stats.get('suspicious', 0)}, "
+                f"harmless={stats.get('harmless', 0)}, "
+                f"undetected={stats.get('undetected', 0)}, "
+                f"reputation={reputation}"
+            )
+
+        if r.status_code == 429:
+            return "rate limit exceeded (429)"
+
+        if r.status_code == 404:
+            return "domain not found in VT"
+
+        return f"error {r.status_code}: {r.text[:200]}"
+
+    except requests.RequestException as e:
+        return f"request error: {e}"
+
+def main():
+    domains = fetch_domains()
+    print(f"[+] Found {len(domains)} domains\n")
+
+    for domain in domains:
+        print(f"[+] Checking: {domain}")
+        result = vt_check(domain)
+        print(f"    VT -> {result}")
+        print("-" * 50)
+        time.sleep(DELAY)
+
+if __name__ == "__main__":
+    main()
